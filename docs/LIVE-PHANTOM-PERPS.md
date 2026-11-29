@@ -61,7 +61,28 @@ Mogelijke blokkades die het rapport meldt:
 ## Stap 5 — Testnet-validatie (echte testnet-orders)
 Volg `docs/TESTNET-VALIDATIE.md` (`npm run testnet:check`, daarna `npm run validate:testnet`). Gebruik daarvoor een aparte testnet-API-wallet, niet de mainnet-key uit stap 3.
 
-## Stap 6 — Pas daarna: Netlify voorbereiden (live blijft UIT)
+## Lokaal live draaien (één commando)
+Maak `.env.local` in de projectmap (staat in `.gitignore`):
+```bash
+cat > .env.local <<'EOF'
+LIVE_TRADING_ENABLED=true
+HL_ACCOUNT_ADDRESS=0x...jouw Phantom Ethereum-adres...
+HL_AGENT_PRIVATE_KEY=0x...key van je Hyperliquid API-wallet...
+ENGINE_ADMIN_TOKEN=kies-24-of-meer-willekeurige-tekens
+EOF
+chmod 600 .env.local
+npm run live
+```
+Wat er gebeurt:
+1. Controles die alleen lezen bij Hyperliquid (geen orders): het account bestaat, de API-wallet is goedgekeurd en niet verlopen, de accountmodus en het saldo zijn betrouwbaar, er is minstens $10,50 vrije margin, en er staan geen open posities of orders. Faalt er één, dan start live **niet** en zie je waarom.
+2. Je typt `I ACCEPT LIVE TRADING RISK`. Daarna staat live aan, met automatisch handelen AAN.
+3. Het dashboard start op http://localhost:3000/autopilot (log in met je `ENGINE_ADMIN_TOKEN`). De engine draait elke minuut en toont een statusregel in de terminal.
+4. **Ctrl+C** stopt de engine. Open posities houden hun stop-loss op Hyperliquid. **STOP ALL** in het dashboard sluit alles.
+
+Je Mac moet aan blijven en mag niet slapen terwijl de bot draait. Zet slapen uit, of start met `caffeinate -i npm run live`.
+Alleen paper: `npm run live -- --paper`. Testnet: zet `HL_TESTNET=true` met testnet-sleutels.
+
+## Stap 6 — Netlify (optioneel, voor 24/7 zonder je Mac)
 In Netlify → Site configuration → Environment variables:
 - `ENGINE_ADMIN_TOKEN` = 24+ willekeurige tekens (`openssl rand -hex 24`)
 - `HL_ACCOUNT_ADDRESS` = je Phantom Ethereum-adres

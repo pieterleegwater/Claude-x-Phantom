@@ -80,15 +80,39 @@ export async function updateState(fn: (s: EngineState) => EngineState | Promise<
 }
 
 // ---- tick lock (prevents overlapping engine cycles)
-const memLock = { at: 0 };
+// Local mode uses a lock FILE so the dashboard (next) and the engine runner — two processes —
+// can never run a cycle (or a STOP ALL / manual close) at the same time.
+const LOCK_FILE = path.join(process.cwd(), ".data", "engine.lock");
+let lockToken: string | null = null;
+async function acquireFileLock(ttlMs: number): Promise<boolean> {
+  await fs.mkdir(path.dirname(LOCK_FILE), { recursive: true });
+  const token = `${process.pid}:${Date.now()}:${Math.random().toString(36).slice(2)}`;
+  for (let k = 0; k < 2; k++) {
+    try {
+      const fh = await fs.open(LOCK_FILE, "wx");
+      await fh.writeFile(token);
+      await fh.close();
+      lockToken = token;
+      return true;
+    } catch {
+      try {
+        const st = await fs.stat(LOCK_FILE);
+        if (Date.now() - st.mtimeMs > ttlMs) { await fs.unlink(LOCK_FILE).catch(() => {}); continue; } // stale (crashed process)
+      } catch { continue; }
+      return false;
+    }
+  }
+  return false;
+}
+async function releaseFileLock() {
+  try { if (lockToken && (await fs.readFile(LOCK_FILE, "utf8")) === lockToken) await fs.unlink(LOCK_FILE); } catch { /* already gone */ }
+  lockToken = null;
+}
+
 export async function acquireLock(ttlMs = 55_000): Promise<boolean> {
   const b = blobs();
+  if (!(b && process.env.NETLIFY)) return acquireFileLock(ttlMs);
   const now = Date.now();
-  if (!(b && process.env.NETLIFY)) {
-    if (now - memLock.at < ttlMs) return false;
-    memLock.at = now;
-    return true;
-  }
   const created = await b.setJSON(LOCK, { at: now }, { onlyIfNew: true });
   if (created.modified) return true;
   const cur = await b.getWithMetadata(LOCK, { type: "json" });
@@ -100,5 +124,5 @@ export async function acquireLock(ttlMs = 55_000): Promise<boolean> {
 export async function releaseLock() {
   const b = blobs();
   if (b && process.env.NETLIFY) await b.delete(LOCK).catch(() => {});
-  else memLock.at = 0;
+  else await releaseFileLock();
 }
