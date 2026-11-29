@@ -119,8 +119,8 @@ export function sizePosition(i: SizingInput): SizingResult {
   const budget = (i.equity * riskPct) / 100;
   const costRate = ((c.takerFeeBps + c.slippageBps) * 2) / 10_000;
   const perUnit = dist + i.entry * costRate;
-  const qty = roundSizeDown(budget / perUnit, i.asset.szDecimals);
-  const notional = qty * i.entry;
+  let qty = roundSizeDown(budget / perUnit, i.asset.szDecimals);
+  let notional = qty * i.entry;
   if (notional < HL_MIN_NOTIONAL) {
     const neededRisk = (HL_MIN_NOTIONAL / i.entry) * perUnit;
     return fail(`Cannot size within risk: the $${HL_MIN_NOTIONAL} minimum order would risk $${neededRisk.toFixed(3)} (${((neededRisk / i.equity) * 100).toFixed(2)}% of equity) vs budget $${budget.toFixed(3)} (${riskPct}%). Stop is ${((dist / i.entry) * 100).toFixed(2)}% away — skipped instead of oversizing.`);
@@ -137,6 +137,14 @@ export function sizePosition(i: SizingInput): SizingResult {
       )
     : i.equity * 0.6;
   if (!(marginRoom > 0)) return fail(`No free margin: free $${(i.account?.freeMargin ?? 0).toFixed(2)}, in use $${(i.account?.marginUsed ?? 0).toFixed(2)}, reserve for fees/funding $${(feeReserve + fundingReserve).toFixed(2)}.`);
+  // if the risk-based size needs more margin than is available at the leverage cap, SHRINK the
+  // position (less risk is always allowed) — never raise leverage beyond the cap
+  if (i.account && notional / cap > marginRoom) {
+    qty = roundSizeDown((marginRoom * cap) / i.entry, i.asset.szDecimals);
+    notional = qty * i.entry;
+    if (notional < HL_MIN_NOTIONAL) return fail(`Not enough free margin for the $${HL_MIN_NOTIONAL} minimum order at ${cap}x (room $${marginRoom.toFixed(2)}) — skipped, never forced.`);
+    reasons.push(`Size reduced to fit the available margin at ${cap}x ($${notional.toFixed(2)} notional).`);
+  }
   // lowest leverage whose margin fits in the available room
   let leverage = Math.max(1, Math.ceil(notional / marginRoom));
   if (leverage > cap) return fail(`Needs ${leverage}x to fit the margin, above the ${cap}x cap.`);

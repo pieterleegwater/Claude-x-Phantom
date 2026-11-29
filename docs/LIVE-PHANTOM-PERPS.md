@@ -1,0 +1,75 @@
+# Live autotraden met je Phantom Perps-saldo — stappenplan (Mac)
+
+## Hoe het werkt (en waarom zo)
+- **Phantom Perps draait op Hyperliquid.** Je perps-saldo staat op Hyperliquid, gekoppeld aan het **Ethereum-adres van je Phantom-account**.
+- Phantom biedt **geen eigen order-API** voor je bestaande Phantom Perps-account. De Phantom MCP-server maakt bij inloggen een **nieuwe, aparte agent-wallet** aan, zonder toegang tot je bestaande account. Hij logt in via de browser en bewaart zijn sessie lokaal. Hij is dus niet geschikt om onbeheerd op een server je eigen saldo te verhandelen.
+- De officieel ondersteunde route voor een externe bot is de **Hyperliquid API-wallet** (agent). Die keur je één keer goed met je Phantom-wallet op app.hyperliquid.xyz.
+  - Hij kan handelen, maar **niet opnemen of overboeken**.
+  - Hij is **intrekbaar** en heeft een vervaldatum.
+  - Je Phantom seed phrase en private key verlaten Phantom nooit.
+- De bot handelt dus op **hetzelfde saldo** dat je in Phantom Perps ziet. Posities die de bot opent zie je ook in Phantom en op app.hyperliquid.xyz.
+- Orders via de API-wallet lopen niet via Phantom, dus de Phantom-fee van 0,05% vervalt. Alleen de Hyperliquid-fee van 0,045% (taker) blijft.
+
+## Stap 1 — Project op je Mac
+```bash
+# Node.js 22 (eenmalig): https://nodejs.org  of  brew install node@22
+git clone https://github.com/pieterleegwater/Claude-x-Phantom.git   # of: cd Claude-x-Phantom && git pull
+cd Claude-x-Phantom
+git checkout claude/edgepilot-ai-trading-g5k0d9
+git pull
+npm ci
+npm test          # alles moet slagen
+npm run lint      # TypeScript-controle
+```
+
+## Stap 2 — Je Phantom Ethereum-adres
+Phantom → je account → **Receive / Ontvangen** → **Ethereum** → kopieer het adres (`0x…`, 42 tekens). Dit is `HL_ACCOUNT_ADDRESS`. Het is publiek en geen geheim.
+
+## Stap 3 — Intrekbare API-wallet aanmaken (minimale rechten)
+1. Ga naar **https://app.hyperliquid.xyz** → **Connect** → kies **Phantom** (Ethereum). Controleer dat het getoonde saldo je Phantom Perps-saldo is.
+2. Menu **More → API**. Naam: `edgepilot`. Klik **Generate**.
+3. **Kopieer de private key** die getoond wordt. Dit is de key van de *API-wallet*, niet van Phantom. Hij wordt maar één keer getoond.
+4. Klik **Authorize API Wallet**, kies een geldigheid (bijv. 30 dagen) en onderteken in Phantom.
+5. Intrekken kan altijd via dezelfde pagina (**Remove**).
+
+Deel deze key nooit, ook niet met mij, en zet hem niet in screenshots.
+
+## Stap 4 — Controle op mainnet die alleen leest (geen orders)
+```bash
+cp .env.live.example .env.live
+chmod 600 .env.live
+open -e .env.live          # vul HL_ACCOUNT_ADDRESS en HL_AGENT_PRIVATE_KEY in, sla op
+git check-ignore -v .env.live   # moet ".gitignore" tonen
+npm run live:check
+```
+Het script blokkeert elk verzoek naar het order-endpoint (`/exchange`) en ondertekent niets. Het controleert:
+- dat het account bestaat en dat de API-wallet goedgekeurd is (met vervaldatum);
+- de accountmodus;
+- saldo, vrije margin, spot-USDC;
+- prijzen, posities, open orders en orderstatus;
+- fills en de rate limit;
+- of STOP ALL alles zou kunnen sluiten (zonder iets te versturen);
+- een preview van de positiegrootte.
+
+Het schrijft `live-check-report.md`. **Stuur mij dat rapport.** Er staan geen geheimen in.
+
+Mogelijke blokkades die het rapport meldt:
+- **USDC staat in spot in plaats van perps:** zet het in Phantom (Perps → Transfer) of op app.hyperliquid.xyz naar Perps.
+- **Accountmodus is niet "default":** dan blijft live handelen geblokkeerd tot die modus gevalideerd is.
+- **Open posities of orders:** sluit ze voor de eerste live-run.
+
+## Stap 5 — Testnet-validatie (echte testnet-orders)
+Volg `docs/TESTNET-VALIDATIE.md` (`npm run testnet:check`, daarna `npm run validate:testnet`). Gebruik daarvoor een aparte testnet-API-wallet, niet de mainnet-key uit stap 3.
+
+## Stap 6 — Pas daarna: Netlify voorbereiden (live blijft UIT)
+In Netlify → Site configuration → Environment variables:
+- `ENGINE_ADMIN_TOKEN` = 24+ willekeurige tekens (`openssl rand -hex 24`)
+- `HL_ACCOUNT_ADDRESS` = je Phantom Ethereum-adres
+- `HL_AGENT_PRIVATE_KEY` = API-wallet key (vink **Contains secret values** aan)
+- `LIVE_TRADING_ENABLED` **niet** zetten. Dat gebeurt pas na beide rapporten, als aparte, bewuste stap.
+
+## Beveiliging die altijd actief is in live
+- **Validatiemodus:** maximaal 1x hefboom, 1 open positie, 0,5% risico per trade en 1% verlies per dag.
+- Positiegrootte op basis van het echte saldo. Ongerealiseerde winst telt niet mee. Is er te weinig margin, dan wordt de positie kleiner of wordt de trade overgeslagen; een order wordt nooit geforceerd.
+- Geen nieuwe trades als saldo- of positiedata niet betrouwbaar is: onbekende accountmodus, reconciliatieverschillen, een positie zonder stop, of een order die nog niet bevestigd is.
+- **STOP ALL:** zet automatisch handelen uit, annuleert alle orders en sluit alle posities. Succes wordt pas gemeld als Hyperliquid 0 posities en 0 orders toont. De noodstop blijft actief, en is niet op te heffen, tot dat bevestigd is.

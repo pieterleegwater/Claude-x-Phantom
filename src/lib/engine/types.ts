@@ -42,6 +42,8 @@ export interface EngineConfig {
   slippageBps: number;
   minOosTrades: number;
   minOosExpectancyR: number;
+  /** First live validation: live trading is clamped to 1x, 1 position, 0.5%/trade, 1%/day. */
+  liveValidationMode: boolean;
   maxMarginUsagePct: number; // total margin of all open positions <= this % of equity
   fundingReserveHours: number; // free margin kept back for this many hours of funding
 }
@@ -68,6 +70,7 @@ export const DEFAULT_ENGINE_CONFIG: EngineConfig = {
   slippageBps: 3,
   minOosTrades: 30,
   minOosExpectancyR: 0.05,
+  liveValidationMode: true,
   maxMarginUsagePct: 50,
   fundingReserveHours: 24,
 };
@@ -192,6 +195,35 @@ export interface AccountSnapshot {
   unrealized: number;
   sizingEquity: number; // equity minus unrealized GAINS - risk is never sized on paper profits
   remainingDailyRiskUsd: number; // loss still allowed today before the daily halt
+  reliable?: boolean; // false => no new trades (balance/position data not trustworthy)
+  issues?: string[];
+  abstraction?: string | null; // Hyperliquid account mode (default / unifiedAccount / portfolioMargin / disabled)
+  spotUsdc?: number | null; // USDC sitting in the Hyperliquid SPOT balance (not usable as perps margin in default mode)
+  address?: string | null;
+}
+
+export interface StopAllStatus {
+  requestedAt: number;
+  lastAttemptAt: number | null;
+  attempts: number;
+  confirmedAt: number | null; // set ONLY when the exchange shows 0 positions and 0 open orders
+  remaining: { positions: { coin: string; size: number }[]; orders: { coin: string; oid: number; reduceOnly: boolean }[] };
+  note: string;
+}
+
+/** Live validation clamps (pure). Paper mode and non-validation live use the config as-is. */
+export function effectiveConfig(c: EngineConfig, mode: EngineMode): EngineConfig {
+  if (mode !== "live" || !c.liveValidationMode) return c;
+  return {
+    ...c,
+    maxLeverageLive: 1,
+    maxOpenPositions: 1,
+    riskPerTradePct: Math.min(c.riskPerTradePct, 0.5),
+    maxDailyLossPct: Math.min(c.maxDailyLossPct, 1),
+    // at 1x isolated there is no meaningful liquidation risk; a single $10+ order must fit a small account
+    maxMarginUsagePct: Math.max(c.maxMarginUsagePct, 80),
+    liveMinScore: Math.max(c.liveMinScore, 80),
+  };
 }
 
 export interface EngineAlert {
@@ -226,6 +258,7 @@ export interface EngineState {
   /** last account snapshot used for sizing (live: from Hyperliquid clearinghouseState) */
   account?: AccountSnapshot | null;
   flattenConfirmedAt?: number | null; // STOP ALL: when the venue confirmed 0 positions / 0 orders
+  stopAll?: StopAllStatus | null;
   pendingEntry?: { coin: string; side: "long" | "short"; at: number; stop: number; tps: { price: number; pct: number }[]; tf: ExecTf; strategyId: string; exitProfile: string; score: number; thesis: string; leverage: number } | null;
 }
 

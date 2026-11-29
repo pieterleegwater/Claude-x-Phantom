@@ -25,7 +25,7 @@ export class HyperliquidFeed implements MarketFeed {
     const [meta, ctxs] = await this.info.metaAndAssetCtxs();
     const out: Record<string, AssetInfo> = {};
     meta.universe.forEach((u, idx) => {
-      if (!coins.includes(u.name)) return;
+      if (!coins.includes("*") && !coins.includes(u.name)) return;
       const c = ctxs[idx];
       out[u.name] = {
         coin: u.name,

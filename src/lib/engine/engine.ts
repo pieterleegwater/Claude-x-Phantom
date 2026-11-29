@@ -19,7 +19,7 @@ import { scoreOpportunity } from "./scoring";
 import { manageExit } from "./exits";
 import { selectStrategies, TRADABLE_STRATEGIES, validateStrategy } from "./validation";
 import type { Broker } from "./broker";
-import { EXIT_PROFILES, type EngineAlert, type EngineState, type ExecTf, type Opportunity } from "./types";
+import { EXIT_PROFILES, effectiveConfig, type EngineAlert, type EngineState, type ExecTf, type Opportunity } from "./types";
 
 export const HTF: Record<ExecTf, FeedTf> = { "5m": "1h", "15m": "1h", "1h": "4h" };
 const VALIDATION_MAX_AGE = 12 * 3_600_000;
@@ -43,9 +43,11 @@ export async function runCycle(state: EngineState, deps: CycleDeps): Promise<Eng
   const t0 = Date.now();
   const notes: string[] = [];
   let s = state;
-  const cfg = s.config;
   const broker = deps.broker;
+  const cfg = effectiveConfig(s.config, broker.mode); // live validation clamps (1x, 1 position, 1%/day)
   try {
+    // 0. EMERGENCY STOP has absolute priority: flatten before anything else, even if sync would fail
+    if (s.killSwitch) return await emergencyStop(s, deps, now, t0, notes);
     const assets = await deps.feed.assets(cfg.coins);
     for (const coin of cfg.coins) if (!assets[coin]) notes.push(`${coin} not listed on the venue — skipped.`);
 
@@ -54,13 +56,6 @@ export async function runCycle(state: EngineState, deps: CycleDeps): Promise<Eng
     s = sync.s;
     for (const n of sync.notes) { notes.push(n); if (/stop|TP|take-profit|closed|LIQUIDATED|EMERGENCY/i.test(n)) s = alert(s, /LIQUIDATED|EMERGENCY/.test(n) ? "critical" : "info", n, now); }
 
-    // 2. emergency stop: flatten
-    if (s.killSwitch) {
-      const f = await broker.flattenAll(s, assets, now);
-      s = { ...f.s, flattenConfirmedAt: f.confirmed ? now : null };
-      s = alert(s, "critical", `Emergency stop: ${f.note}`, now);
-      return finish(s, now, t0, true, [...notes, "Emergency stop active — all trading blocked.", ...f.report]);
-    }
 
     // 3. account limits
     const acct = await broker.account(s, assets);
@@ -68,7 +63,16 @@ export async function runCycle(state: EngineState, deps: CycleDeps): Promise<Eng
     s = rollPeriods(s, equity, now);
     const basis = accountBasis(equity, acct.unrealized, s.day.startEquity, cfg.maxDailyLossPct);
     s = { ...s, account: { at: now, ...acct, ...basis } };
-    const limits = evaluateLimits(s, equity, now);
+    const limits = evaluateLimits({ ...s, config: cfg }, equity, now);
+    // data reliability gate: never open a trade on untrustworthy balance or position data
+    const dataIssues = [
+      ...(acct.issues ?? []),
+      ...(acct.reliable === false && !(acct.issues ?? []).length ? ["Account data flagged unreliable."] : []),
+      ...sync.notes.filter((n) => /EMERGENCY|differs|untracked/i.test(n)).map((n) => `Reconciliation this cycle: ${n}`),
+      ...(s.positions.some((p) => p.mode === broker.mode && p.unprotected) ? ["A position has no verified stop-loss."] : []),
+      ...(s.pendingEntry ? ["An earlier entry is still unverified."] : []),
+    ];
+    if (dataIssues.length) for (const d of dataIssues.slice(0, 3)) s = alert(s, "warn", `No new trades — ${d}`, now);
     if (limits.halt && !s.halted) {
       s = { ...s, halted: { ...limits.halt, at: now } };
       s = alert(s, "critical", `Automatic shutdown: ${limits.halt.reason}`, now);
@@ -190,6 +194,7 @@ export async function runCycle(state: EngineState, deps: CycleDeps): Promise<Eng
 
     // 7. execute (at most one new trade per tick)
     if (!cfg.autoTrading) notes.push("Automatic trading is OFF — scanning only.");
+    else if (dataIssues.length) notes.push(`No new trades: balance/position data not reliable — ${dataIssues.join(" ")}`);
     else if (!limits.canOpen || s.halted) notes.push(`No new trades: ${[...limits.reasons, s.halted?.reason].filter(Boolean).join(" ")}`);
     else {
       const best = s.opportunities.find((o) => o.decision === "TRADE");
@@ -210,6 +215,23 @@ export async function runCycle(state: EngineState, deps: CycleDeps): Promise<Eng
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     s = alert(s, "warn", `Engine tick failed: ${msg}`, now);
+    return finish(s, now, t0, false, [...notes, msg]);
+  }
+}
+
+async function emergencyStop(s0: EngineState, deps: CycleDeps, now: number, t0: number, notes: string[]): Promise<EngineState> {
+  let s: EngineState = { ...s0, config: { ...s0.config, autoTrading: false } };
+  const prev = s.stopAll ?? { requestedAt: now, lastAttemptAt: null, attempts: 0, confirmedAt: null, remaining: { positions: [], orders: [] }, note: "" };
+  try {
+    const assets = await deps.feed.assets(["*"]); // metadata for EVERY market, so unknown positions can be closed too
+    const f = await deps.broker.flattenAll(s, assets, now);
+    s = { ...f.s, config: { ...f.s.config, autoTrading: false }, flattenConfirmedAt: f.confirmed ? now : null, stopAll: { ...prev, lastAttemptAt: now, attempts: prev.attempts + 1, confirmedAt: f.confirmed ? now : null, remaining: f.remaining, note: f.note } };
+    s = alert(s, "critical", f.confirmed ? `STOP ALL confirmed by the exchange: ${f.note}` : `STOP ALL NOT complete — still open: ${f.remaining.positions.map((p) => `${p.coin} ${p.size}`).join(", ") || "no positions"}; ${f.remaining.orders.length} order(s). Retrying every cycle. ${f.note}`, now);
+    return finish(s, now, t0, true, [...notes, "Emergency stop active — all trading blocked.", ...f.report]);
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    s = { ...s, flattenConfirmedAt: null, stopAll: { ...prev, lastAttemptAt: now, attempts: prev.attempts + 1, confirmedAt: null, note: `STOP ALL attempt failed: ${msg} — the exchange state is UNKNOWN; retrying every cycle.` } };
+    s = alert(s, "critical", `STOP ALL attempt failed (${msg}) — emergency stop stays active and retries every cycle.`, now);
     return finish(s, now, t0, false, [...notes, msg]);
   }
 }

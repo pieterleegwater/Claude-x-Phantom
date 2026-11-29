@@ -51,6 +51,8 @@ export interface HlInfo {
   allMids(): Promise<Record<string, string>>;
   userFillsByTime(p: { user: `0x${string}`; startTime: number; endTime?: number }): Promise<{ coin: string; px: string; sz: string; fee: string; closedPnl: string; dir: string; oid: number; time: number }[]>;
   userFunding(p: { user: `0x${string}`; startTime: number; endTime?: number }): Promise<{ delta: { coin: string; usdc: string } }[]>;
+  userAbstraction?(p: { user: `0x${string}` }): Promise<string>;
+  spotClearinghouseState?(p: { user: `0x${string}` }): Promise<{ balances: { coin: string; total: string; hold: string }[] }>;
 }
 export interface HlExchange {
   order(p: { orders: unknown[]; grouping: "na" }): Promise<{ response: { data: { statuses: unknown[] } } }>;
@@ -104,7 +106,26 @@ export class HyperliquidBroker implements Broker {
     const st = await this.read(() => this.info.clearinghouseState({ user: this.user }));
     const unrealized = st.assetPositions.reduce((t, a) => t + (Number(a.position.unrealizedPnl) || 0), 0);
     const marginUsed = Number(st.marginSummary.totalMarginUsed) || st.assetPositions.reduce((t, a) => t + (Number(a.position.marginUsed) || 0), 0);
-    return { source: "hyperliquid", equity: Number(st.marginSummary.accountValue), freeMargin: Number(st.withdrawable), marginUsed, unrealized };
+    const equity = Number(st.marginSummary.accountValue);
+    const freeMargin = Number(st.withdrawable);
+    const issues: string[] = [];
+    // account mode: in unified / portfolio-margin mode, collateral is shared with spot and the
+    // perps-only numbers above do not describe the real margin — not validated, so block trading
+    let abstraction: string | null = null;
+    if (this.info.userAbstraction) {
+      try { abstraction = await this.read(() => this.info.userAbstraction!({ user: this.user })); }
+      catch { issues.push("Could not read the Hyperliquid account mode (userAbstraction)."); }
+    }
+    if (abstraction && abstraction !== "default" && abstraction !== "disabled") issues.push(`Hyperliquid account mode is "${abstraction}": margin is shared with the spot balance and the engine's balance reading for this mode has not been validated — new trades blocked.`);
+    let spotUsdc: number | null = null;
+    if (this.info.spotClearinghouseState) {
+      try { const sp = await this.read(() => this.info.spotClearinghouseState!({ user: this.user })); const u = sp.balances.find((b) => b.coin === "USDC"); spotUsdc = u ? Number(u.total) : 0; }
+      catch { /* informational only */ }
+    }
+    if (!Number.isFinite(equity) || equity < 0 || !Number.isFinite(freeMargin)) issues.push("Account value / free margin missing or invalid in the exchange response.");
+    if (freeMargin > equity + 0.01) issues.push(`Free margin ($${freeMargin.toFixed(2)}) exceeds account value ($${equity.toFixed(2)}) — inconsistent data.`);
+    if ((abstraction === "default" || abstraction === "disabled" || abstraction == null) && equity < 1 && (spotUsdc ?? 0) >= 1) issues.push(`$${(spotUsdc ?? 0).toFixed(2)} USDC is in your Hyperliquid SPOT balance, not in Perps — move it to Perps (Phantom: Perps → Transfer, or app.hyperliquid.xyz → Transfer) before trading.`);
+    return { source: "hyperliquid", equity, freeMargin, marginUsed, unrealized, reliable: issues.length === 0, issues, abstraction, spotUsdc, address: this.user };
   }
 
   private async place(o: { a: number; b: boolean; p: string; s: string; r: boolean; t: unknown }): Promise<Status> {
@@ -386,11 +407,12 @@ export class HyperliquidBroker implements Broker {
     const after = await this.venue();
     const left = await this.openOrders();
     const confirmed = Object.keys(after.pos).length === 0 && left.length === 0;
+    const remaining = { positions: Object.entries(after.pos).map(([coin, v]) => ({ coin, size: v.szi })), orders: left.map((o) => ({ coin: o.coin, oid: o.oid, reduceOnly: o.reduceOnly })) };
     report.push(confirmed ? "Hyperliquid confirms: 0 open positions, 0 open orders." : `Hyperliquid still shows ${Object.keys(after.pos).length} position(s) and ${left.length} order(s) — retried next cycle.`);
     for (const p of s.positions.filter((x) => x.mode === "live")) {
       if (after.pos[p.coin]) continue;
       s = finalizeTrade(s, await this.bookFills(p, now), 0, 0, "EMERGENCY STOP", now);
     }
-    return { s: { ...s, pendingEntry: null }, ok: confirmed, confirmed, note: report.join(" "), report };
+    return { s: { ...s, pendingEntry: null }, ok: confirmed, confirmed, note: report.join(" "), report, remaining };
   }
 }

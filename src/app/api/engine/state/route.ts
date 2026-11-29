@@ -24,7 +24,7 @@ export async function GET(req: Request) {
           liveEnabled: env.enabled,
           liveConfigured: env.configured,
           testnet: env.testnet,
-          account: env.user ? `${env.user.slice(0, 6)}…${env.user.slice(-4)}` : null,
+          account: env.user, // public address of the Phantom Perps (Hyperliquid) account — not a secret
         },
         serverTime: Date.now(),
       },

@@ -11,7 +11,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "validate:testnet": "node --env-file=.env.testnet --import tsx scripts/hl-testnet-validate.ts",
-    "testnet:check": "node --env-file=.env.testnet --import tsx scripts/hl-testnet-validate.ts --check"
+    "testnet:check": "node --env-file=.env.testnet --import tsx scripts/hl-testnet-validate.ts --check",
+    "live:check": "node --env-file=.env.live --import tsx scripts/hl-live-check.ts"
   },
   "engines": {
     "node": ">=20.9"

@@ -23,8 +23,8 @@ export interface EntryIntent {
 }
 
 export interface BrokerResult { s: EngineState; ok: boolean; note: string; critical?: boolean }
-export interface AccountState { source: "hyperliquid" | "paper"; equity: number; freeMargin: number; marginUsed: number; unrealized: number }
-export interface FlattenResult extends BrokerResult { confirmed: boolean; report: string[] }
+export interface AccountState { source: "hyperliquid" | "paper"; equity: number; freeMargin: number; marginUsed: number; unrealized: number; reliable?: boolean; issues?: string[]; abstraction?: string | null; spotUsdc?: number | null; address?: string | null }
+export interface FlattenResult extends BrokerResult { confirmed: boolean; report: string[]; remaining: { positions: { coin: string; size: number }[]; orders: { coin: string; oid: number; reduceOnly: boolean }[] } }
 
 export interface Broker {
   mode: EngineMode;
@@ -76,7 +76,7 @@ export class PaperBroker implements Broker {
     const unrealized = open.reduce((t, p) => t + (p.side === "long" ? 1 : -1) * (p.lastPrice - p.entry) * p.qty, 0);
     const marginUsed = open.reduce((t, p) => t + (p.entry * p.qty) / p.leverage, 0);
     const equity = s.paperCash + unrealized;
-    return { source: "paper", equity, freeMargin: Math.max(0, equity - marginUsed), marginUsed, unrealized };
+    return { source: "paper", equity, freeMargin: Math.max(0, equity - marginUsed), marginUsed, unrealized, reliable: true, issues: [] };
   }
 
   private realize(s: EngineState, p: EnginePosition, qty: number, rawPx: number, liq = false) {
@@ -175,7 +175,7 @@ export class PaperBroker implements Broker {
     }
     const left = s.positions.filter((x) => x.mode === "paper").length;
     report.push(left ? `${left} simulated position(s) still open.` : "All simulated positions closed.");
-    return { s, ok: left === 0, confirmed: left === 0, note: report.join(" "), report };
+    return { s, ok: left === 0, confirmed: left === 0, note: report.join(" "), report, remaining: { positions: s.positions.filter((x) => x.mode === "paper").map((p) => ({ coin: p.coin, size: p.qty })), orders: [] } };
   }
 
   async moveStop(s: EngineState, posId: string, stop: number): Promise<BrokerResult> {

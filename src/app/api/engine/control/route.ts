@@ -74,9 +74,23 @@ export async function POST(req: Request) {
         return r.ok ? NextResponse.json({ ok: true, state: r.state, note: r.note }) : err(r.note, 409);
       }
       case "stop_all": {
-        await updateState((s) => ({ ...s, killSwitch: true, config: { ...s.config, autoTrading: false }, alerts: [note("STOP ALL pressed — automatic trading disabled, flattening all positions.", "critical"), ...s.alerts] }));
-        const r = await tick({ budgetMs: 0 }); // the cycle closes every position when the kill switch is set
-        return NextResponse.json({ ok: true, ran: r.ran, why: r.why ?? (r.ran ? undefined : "A cycle is running; positions will be flattened within a minute."), state: r.state });
+        // 1) persist the kill switch first: blocks new trades immediately, also for a cycle already running
+        const marked = await updateState((s) => ({
+          ...s, killSwitch: true, config: { ...s.config, autoTrading: false }, flattenConfirmedAt: null,
+          stopAll: { requestedAt: now, lastAttemptAt: null, attempts: 0, confirmedAt: null, remaining: s.stopAll?.remaining ?? { positions: [], orders: [] }, note: "STOP ALL requested — waiting for the exchange to confirm." },
+          alerts: [note("STOP ALL pressed — automatic trading OFF, cancelling all orders and closing all positions.", "critical"), ...s.alerts],
+        }));
+        // 2) run the flatten cycle now (wait up to ~20s if a scheduled cycle holds the lock)
+        let r = await tick({ budgetMs: 0 });
+        for (let k = 0; !r.ran && k < 8; k++) { await new Promise((res) => setTimeout(res, 2500)); r = await tick({ budgetMs: 0 }); }
+        const st = r.state ?? marked;
+        const sa = st.stopAll;
+        const confirmed = !!sa?.confirmedAt && sa.confirmedAt >= now;
+        // 3) report success ONLY when the exchange confirmed 0 positions and 0 orders
+        return NextResponse.json(
+          { ok: confirmed, confirmed, stopAll: sa, state: st, error: confirmed ? undefined : `STOP ALL is active but NOT yet confirmed by the exchange. ${sa?.note ?? (r.why ?? "")} Still open: ${sa?.remaining.positions.map((p) => `${p.coin} ${p.size}`).join(", ") || "unknown/none"}; orders: ${sa?.remaining.orders.length ?? "unknown"}. It retries every minute.` },
+          { status: confirmed ? 200 : 202 },
+        );
       }
     }
     const state = await updateState((s) => {
@@ -107,6 +121,7 @@ export async function POST(req: Request) {
           if (s.positions.some((p) => p.mode === "live")) throw new Error("Live positions are open — use STOP ALL (closes them) instead of disarming.");
           return { ...s, liveArmed: false, config: { ...s.config, autoTrading: s.config.mode === "live" ? false : s.config.autoTrading }, alerts: [note("Live trading disarmed."), ...s.alerts] };
         case "clear_stop":
+          if (!s.stopAll?.confirmedAt || s.positions.some((p) => p.mode === s.config.mode)) throw new Error(`The emergency stop cannot be cleared until the exchange has confirmed that no positions or orders remain. ${s.stopAll?.note ?? ""}`);
           return { ...s, killSwitch: false, alerts: [note("Emergency stop cleared (automatic trading stays OFF until you turn it on)."), ...s.alerts] };
         case "clear_halt":
           return { ...s, halted: null, week: { ...s.week, peak: s.week.peak }, alerts: [note("Halt cleared manually after review."), ...s.alerts] };

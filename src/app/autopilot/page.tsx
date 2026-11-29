@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Bot, OctagonX, Play, RefreshCw, ShieldAlert } from "lucide-react";
 import type { EngineConfig, EngineState, Opportunity } from "@/lib/engine/types";
-import { LIVE_CONFIRM_PHRASE } from "@/lib/engine/types";
+import { LIVE_CONFIRM_PHRASE, effectiveConfig } from "@/lib/engine/types";
 import { REGIME_LABEL } from "@/lib/engine/regime";
 import { byStrategy, perf, periodPnl, unrealized } from "@/lib/engine/stats";
 import { LineChart } from "@/components/charts";
@@ -97,6 +97,7 @@ export default function AutopilotPage() {
         right={
           <>
             <Badge tone={mode === "live" ? "bear" : "info"}>{mode === "live" ? `LIVE${env?.testnet ? " · testnet" : ""}` : "PAPER"}</Badge>
+            {mode === "live" && s?.config.liveValidationMode && <Badge tone="warn">Validation: 1x · 1 position · 1%/day</Badge>}
             <Button size="sm" variant="ghost" onClick={load} ariaLabel="Refresh"><RefreshCw className={cn("h-4 w-4", loading && "animate-spin")} /></Button>
           </>
         }
@@ -104,7 +105,18 @@ export default function AutopilotPage() {
       {!s ? <Card><Empty>Loading engine state…</Empty></Card> : (
         <>
           {!env?.adminConfigured && <div className="mb-3"><Notice tone="warn">Controls are disabled: set <b>ENGINE_ADMIN_TOKEN</b> (16+ random characters) in your Netlify environment variables, redeploy, then enter it below. The engine state is visible but cannot be changed.</Notice></div>}
-          {s.killSwitch && <div className="mb-3"><Notice tone="bear"><b>EMERGENCY STOP ACTIVE.</b> All positions are being flattened and no new trades are allowed. {canControl && <button className="ml-1 underline" onClick={() => run("clear", { action: "clear_stop" }, "Emergency stop cleared.")}>Clear stop</button>}</Notice></div>}
+          {s.killSwitch && (
+            <div className="mb-3">
+              <Notice tone="bear">
+                <b>EMERGENCY STOP ACTIVE</b> — automatic trading is OFF and no new trades are allowed.{" "}
+                {s.stopAll?.confirmedAt
+                  ? <>The exchange confirmed <b>0 open positions and 0 open orders</b> ({timeAgo(s.stopAll.confirmedAt)}).</>
+                  : <>NOT yet confirmed by the exchange{s.stopAll?.attempts ? ` (${s.stopAll.attempts} attempt${s.stopAll.attempts > 1 ? "s" : ""}, last ${timeAgo(s.stopAll.lastAttemptAt ?? undefined)})` : ""}. Still open: <b>{s.stopAll?.remaining.positions.map((p) => `${p.coin} ${p.size}`).join(", ") || "positions unknown/none"}</b>; orders: <b>{s.stopAll?.remaining.orders.length ?? "unknown"}</b>. Retried every minute.</>}
+                {s.stopAll?.note && <span className="mt-1 block text-xs opacity-80 [overflow-wrap:anywhere]">{s.stopAll.note}</span>}
+                {canControl && s.stopAll?.confirmedAt && <button className="mt-1 block underline" onClick={() => run("clear", { action: "clear_stop" }, "Emergency stop cleared.")}>Clear emergency stop</button>}
+              </Notice>
+            </div>
+          )}
           {s.halted && <div className="mb-3"><Notice tone="warn"><b>Automatic shutdown:</b> {s.halted.reason}{s.halted.until ? ` (until ${new Date(s.halted.until).toUTCString()})` : ""} {canControl && <button className="ml-1 underline" onClick={() => run("halt", { action: "clear_halt" }, "Halt cleared.")}>Clear after review</button>}</Notice></div>}
           {msg && <div className="mb-3"><Notice tone={msg.tone}>{msg.text}</Notice></div>}
 
@@ -130,7 +142,7 @@ export default function AutopilotPage() {
             <Card><Stat label="Equity" value={usd(equity)} sub={mode === "paper" ? "simulated" : env?.account ?? ""} /></Card>
             <Card><Stat label="Unrealised" value={usd(upnl)} tone={upnl >= 0 ? "bull" : "bear"} sub={`${positions.length} open`} /></Card>
             <Card><Stat label="Realised" value={usd(stats.netUsd)} tone={stats.netUsd >= 0 ? "bull" : "bear"} sub={`fees ${usd(stats.feesUsd)}`} /></Card>
-            <Card><Stat label="Today" value={pct(dailyPct)} tone={dailyPct >= 0 ? "bull" : "bear"} sub={`${usd(pp.today)} · limit −${s.config.maxDailyLossPct}%`} /></Card>
+            <Card><Stat label="Today" value={pct(dailyPct)} tone={dailyPct >= 0 ? "bull" : "bear"} sub={`realised ${usd(pp.today)} · unrealised ${usd(upnl)} · limit −${effectiveConfig(s.config, mode).maxDailyLossPct}%`} /></Card>
             <Card><Stat label="Week DD" value={pct(weeklyDd)} tone={weeklyDd > -s.config.maxWeeklyDrawdownPct / 2 ? undefined : "bear"} sub={`${usd(pp.week)} · limit −${s.config.maxWeeklyDrawdownPct}%`} /></Card>
             <Card><Stat label="Win rate" value={stats.winRate == null ? "—" : `${(stats.winRate * 100).toFixed(0)}%`} sub={`${stats.wins}/${stats.trades} trades`} /></Card>
             <Card><Stat label="Avg R / PF" value={stats.avgR == null ? "—" : `${stats.avgR.toFixed(2)}R`} sub={stats.profitFactor == null ? "PF —" : `PF ${Number.isFinite(stats.profitFactor) ? stats.profitFactor.toFixed(2) : "∞"}`} /></Card>
@@ -138,7 +150,15 @@ export default function AutopilotPage() {
           </div>
 
           {s.account && (
-            <Card className="mt-4" title="Account basis for position sizing" subtitle={`${s.account.source === "hyperliquid" ? "Read from Hyperliquid (clearinghouseState)" : "Simulated account"} · ${timeAgo(s.account.at)}`}>
+            <Card className="mt-4" title="Account basis for position sizing" subtitle={`${s.account.source === "hyperliquid" ? "Read from Hyperliquid (clearinghouseState) — your Phantom Perps account" : "Simulated account"} · ${timeAgo(s.account.at)}`}>
+              {(s.account.address || env?.account) && (
+                <div className="mb-3 text-xs text-ink-2 [overflow-wrap:anywhere]">
+                  Phantom Perps account (Ethereum address): <a className="num underline" href={`https://app.hyperliquid.xyz/explorer/address/${s.account.address ?? env?.account}`} target="_blank" rel="noreferrer">{s.account.address ?? env?.account}</a>
+                  {s.account.abstraction ? <span className="ml-2 text-ink-3">mode: {s.account.abstraction}</span> : null}
+                  {s.account.spotUsdc != null ? <span className="ml-2 text-ink-3">spot USDC: {usd(s.account.spotUsdc)}</span> : null}
+                </div>
+              )}
+              {s.account.reliable === false && <div className="mb-3"><Notice tone="bear"><b>No new trades — account data not reliable:</b> {(s.account.issues ?? []).join(" ")}</Notice></div>}
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
                 <Stat label="Account value" value={usd(s.account.equity)} />
                 <Stat label="Free margin" value={usd(s.account.freeMargin)} />
@@ -203,14 +223,14 @@ export default function AutopilotPage() {
                           <div className="num mt-2 grid grid-cols-2 gap-x-4 gap-y-1 text-xs sm:grid-cols-4 lg:grid-cols-7">
                             <span><span className="text-ink-3">Entry</span> {price(p.entry)}</span>
                             <span><span className="text-ink-3">Price</span> {price(p.lastPrice)}</span>
-                            <span><span className="text-ink-3">Stop</span> <span className="text-bear">{price(p.stop)}</span>{p.beMoved ? " (BE)" : ""}{p.trailingActive ? " (trail)" : ""}</span>
+                            <span><span className="text-ink-3">Stop</span> <span className="text-bear">{price(p.stop)}</span>{p.beMoved ? " (BE)" : ""}{p.trailingActive ? " (trail)" : ""}{p.mode === "live" ? (p.unprotected ? <b className="ml-1 text-bear">NO VERIFIED STOP</b> : <span className="ml-1 text-bull">✓ on book{p.slOid ? ` #${p.slOid}` : ""}</span>) : null}</span>
                             <span><span className="text-ink-3">Liq.</span> {p.liqPrice ? price(p.liqPrice) : "—"}</span>
                             <span><span className="text-ink-3">Size</span> {p.qty}/{p.initialQty}</span>
                             <span><span className="text-ink-3">Opened</span> {timeAgo(p.openedAt)}</span>
                             <span><span className="text-ink-3">Funding</span> {usd(-p.fundingUsd, 3)}</span>
                           </div>
                           <div className="mt-2 flex flex-wrap gap-1.5">
-                            {p.tps.map((t, k) => <Badge key={k} tone={t.filled ? "bull" : "neutral"}>TP{k + 1} {price(t.price)} · {t.pct}%{t.filled ? " ✓" : ""}</Badge>)}
+                            {p.tps.map((t, k) => <Badge key={k} tone={t.filled ? "bull" : "neutral"}>TP{k + 1} {price(t.price)} · {t.pct.toFixed(0)}%{t.filled ? " ✓ filled" : p.mode === "live" ? (t.oid != null ? ` · resting #${t.oid}` : " · merged/none") : ""}</Badge>)}
                           </div>
                           <p className="mt-2 text-xs text-ink-3 [overflow-wrap:anywhere]">{p.thesis}</p>
                           {canControl && <div className="mt-2"><Button size="sm" variant="bear" disabled={!!busy} onClick={() => run(`close-${p.id}`, { action: "close_position", id: p.id }, `${p.coin} closed.`)}>{busy === `close-${p.id}` ? "Closing…" : "Close now"}</Button></div>}

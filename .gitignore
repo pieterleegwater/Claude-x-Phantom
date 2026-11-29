@@ -13,3 +13,5 @@ coverage
 testnet-report.md
 testnet-report.json
 .env.testnet
+.env.live
+live-check-report.md

@@ -18,6 +18,9 @@ export class FakeHl {
   accountValue = 10;
   leverage: Record<number, number> = {};
   fillRatio = 1; // < 1 => partial IOC fills
+  closeFillRatio = 1; // < 1 => reduce-only IOC closes only partially fill
+  abstraction = "default";
+  spotUsdc = 0;
   failures: { kind: Kind; mode: Fail; times: number }[] = [];
   hideOrders = false; // frontendOpenOrders omits everything (verification failure)
   infoDown = 0; // next N info calls throw
@@ -77,6 +80,8 @@ export class FakeHl {
     allMids: async () => { this.infoGuard(); return Object.fromEntries(Object.entries(this.mids).map(([k, v]) => [k, String(v)])); },
     userFillsByTime: async () => { this.infoGuard(); return this.fills; },
     userFunding: async () => { this.infoGuard(); return []; },
+    userAbstraction: async () => { this.infoGuard(); return this.abstraction; },
+    spotClearinghouseState: async () => { this.infoGuard(); return { balances: [{ coin: "USDC", total: String(this.spotUsdc), hold: "0" }] }; },
   };
 
   ex: HlExchange = {
@@ -113,7 +118,7 @@ export class FakeHl {
         if (!marketable) status = { error: "Order could not immediately match against any resting orders." };
         else if (o.r && (!p0 || (o.b ? p0.szi > 0 : p0.szi < 0))) status = { error: "Reduce only order would increase position." };
         else {
-          const fsz = o.r ? Math.min(sz, Math.abs(p0!.szi)) : +(sz * this.fillRatio).toFixed(8);
+          const fsz = o.r ? +(Math.min(sz, Math.abs(p0!.szi)) * this.closeFillRatio).toFixed(8) : +(sz * this.fillRatio).toFixed(8);
           this.applyFill(coin, o.b, fsz, mid, oid);
           status = { filled: { totalSz: String(fsz), avgPx: String(mid), oid } };
         }
