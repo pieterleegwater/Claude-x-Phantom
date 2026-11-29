@@ -25,7 +25,7 @@
 import { ExchangeClient, HttpTransport, InfoClient } from "@nktkas/hyperliquid";
 import { privateKeyToAccount } from "viem/accounts";
 import type { AssetInfo, MarketFeed } from "./market";
-import type { Broker, BrokerResult, EntryIntent, FlattenResult } from "./broker";
+import type { AccountState, Broker, BrokerResult, EntryIntent, FlattenResult } from "./broker";
 import { finalizeTrade } from "./broker";
 import { HL_MIN_NOTIONAL, roundPrice, roundSizeDown } from "./riskGovernor";
 import type { EngineMode, EnginePosition, EngineState } from "./types";
@@ -46,7 +46,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** The subset of the SDK the broker uses — lets tests drive the broker against a scripted exchange. */
 export interface HlInfo {
-  clearinghouseState(p: { user: `0x${string}` }): Promise<{ assetPositions: { position: { coin: string; szi: string; entryPx: string; liquidationPx: string | null } }[]; marginSummary: { accountValue: string }; withdrawable: string }>;
+  clearinghouseState(p: { user: `0x${string}` }): Promise<{ assetPositions: { position: { coin: string; szi: string; entryPx: string; liquidationPx: string | null; unrealizedPnl?: string; marginUsed?: string } }[]; marginSummary: { accountValue: string; totalMarginUsed?: string }; withdrawable: string }>;
   frontendOpenOrders(p: { user: `0x${string}` }): Promise<{ coin: string; oid: number; sz: string; isTrigger: boolean; reduceOnly: boolean; triggerPx: string; side: string; limitPx: string }[]>;
   allMids(): Promise<Record<string, string>>;
   userFillsByTime(p: { user: `0x${string}`; startTime: number; endTime?: number }): Promise<{ coin: string; px: string; sz: string; fee: string; closedPnl: string; dir: string; oid: number; time: number }[]>;
@@ -98,6 +98,14 @@ export class HyperliquidBroker implements Broker {
   }
 
   async equity() { return (await this.venue()).equity; }
+
+  /** Account state straight from Hyperliquid clearinghouseState (official info endpoint). */
+  async account(): Promise<AccountState> {
+    const st = await this.read(() => this.info.clearinghouseState({ user: this.user }));
+    const unrealized = st.assetPositions.reduce((t, a) => t + (Number(a.position.unrealizedPnl) || 0), 0);
+    const marginUsed = Number(st.marginSummary.totalMarginUsed) || st.assetPositions.reduce((t, a) => t + (Number(a.position.marginUsed) || 0), 0);
+    return { source: "hyperliquid", equity: Number(st.marginSummary.accountValue), freeMargin: Number(st.withdrawable), marginUsed, unrealized };
+  }
 
   private async place(o: { a: number; b: boolean; p: string; s: string; r: boolean; t: unknown }): Promise<Status> {
     const res = await this.ex.order({ orders: [o], grouping: "na" });

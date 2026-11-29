@@ -23,11 +23,14 @@ export interface EntryIntent {
 }
 
 export interface BrokerResult { s: EngineState; ok: boolean; note: string; critical?: boolean }
+export interface AccountState { source: "hyperliquid" | "paper"; equity: number; freeMargin: number; marginUsed: number; unrealized: number }
 export interface FlattenResult extends BrokerResult { confirmed: boolean; report: string[] }
 
 export interface Broker {
   mode: EngineMode;
   equity(s: EngineState, assets: Record<string, AssetInfo>): Promise<number>;
+  /** Real account state used for sizing: equity, free margin, margin in use, unrealized PnL. */
+  account(s: EngineState, assets: Record<string, AssetInfo>): Promise<AccountState>;
   /** Reconcile/advance positions (fills of stops/targets, funding, liquidation). */
   sync(s: EngineState, feed: MarketFeed, assets: Record<string, AssetInfo>, now: number): Promise<{ s: EngineState; notes: string[] }>;
   open(s: EngineState, intent: EntryIntent, now: number): Promise<BrokerResult>;
@@ -66,6 +69,14 @@ export class PaperBroker implements Broker {
 
   async equity(s: EngineState) {
     return s.paperCash + s.positions.filter((p) => p.mode === "paper").reduce((t, p) => t + (p.side === "long" ? 1 : -1) * (p.lastPrice - p.entry) * p.qty, 0); // fees & funding are already booked in paperCash
+  }
+
+  async account(s: EngineState): Promise<AccountState> {
+    const open = s.positions.filter((p) => p.mode === "paper");
+    const unrealized = open.reduce((t, p) => t + (p.side === "long" ? 1 : -1) * (p.lastPrice - p.entry) * p.qty, 0);
+    const marginUsed = open.reduce((t, p) => t + (p.entry * p.qty) / p.leverage, 0);
+    const equity = s.paperCash + unrealized;
+    return { source: "paper", equity, freeMargin: Math.max(0, equity - marginUsed), marginUsed, unrealized };
   }
 
   private realize(s: EngineState, p: EnginePosition, qty: number, rawPx: number, liq = false) {

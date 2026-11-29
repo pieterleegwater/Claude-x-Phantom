@@ -14,7 +14,7 @@ import { getStrategy, Indicators } from "../strategies";
 import { closedCandles, TF_MS, type AssetInfo, type FeedTf, type MarketFeed } from "./market";
 import { bookImbalance } from "./features";
 import { readRegime, type MarketRegime } from "./regime";
-import { evaluateLimits, mergeSmallTargets, rollPeriods, roundPrice, sizePosition } from "./riskGovernor";
+import { accountBasis, evaluateLimits, mergeSmallTargets, rollPeriods, roundPrice, sizePosition } from "./riskGovernor";
 import { scoreOpportunity } from "./scoring";
 import { manageExit } from "./exits";
 import { selectStrategies, TRADABLE_STRATEGIES, validateStrategy } from "./validation";
@@ -63,8 +63,11 @@ export async function runCycle(state: EngineState, deps: CycleDeps): Promise<Eng
     }
 
     // 3. account limits
-    const equity = await broker.equity(s, assets);
+    const acct = await broker.account(s, assets);
+    const equity = acct.equity;
     s = rollPeriods(s, equity, now);
+    const basis = accountBasis(equity, acct.unrealized, s.day.startEquity, cfg.maxDailyLossPct);
+    s = { ...s, account: { at: now, ...acct, ...basis } };
     const limits = evaluateLimits(s, equity, now);
     if (limits.halt && !s.halted) {
       s = { ...s, halted: { ...limits.halt, at: now } };
@@ -166,7 +169,7 @@ export async function runCycle(state: EngineState, deps: CycleDeps): Promise<Eng
           const risk = Math.abs(entry - stop);
           const tps = prof.tps.map((t) => ({ price: roundPrice(entry + sgn * t.r * risk, asset.szDecimals), pct: t.pct }));
           const openRisk = s.positions.filter((p) => p.mode === broker.mode).reduce((t, p) => t + Math.abs(p.entry - p.stop) * p.qty, 0);
-          const size = sizePosition({ equity, config: cfg, mode: broker.mode, lossStreak: s.lossStreak, asset, side: sig.side, entry, stop, openRiskUsd: openRisk });
+          const size = sizePosition({ equity: basis.sizingEquity, config: cfg, mode: broker.mode, lossStreak: s.lossStreak, asset, side: sig.side, entry, stop, openRiskUsd: openRisk, account: { freeMargin: acct.freeMargin, marginUsed: acct.marginUsed }, remainingDailyRiskUsd: basis.remainingDailyRiskUsd, fundingRateHourly: asset.funding });
           const sc = scoreOpportunity({ c, htf, side: sig.side, entry, stop, exit: prof, regime: rr, strategyRegimes: st.regimes ?? [], family: st.family, validation: v, asset, book, notional: size.notional || 10, dataAgeSec, tfSec: TF_MS[tf] / 1000, config: cfg });
           const flags = [...sc.flags, ...(size.ok ? [] : size.reasons)];
           if (asset.markPx > 0 && Math.abs(asset.midPx - asset.markPx) / asset.markPx > 0.005) flags.push(`Mid price deviates ${(Math.abs(asset.midPx - asset.markPx) / asset.markPx * 100).toFixed(2)}% from the mark price — stale or broken market data.`);

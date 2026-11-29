@@ -87,6 +87,10 @@ export interface SizingInput {
   entry: number;
   stop: number;
   openRiskUsd: number; // risk already at stake in open positions
+  /** live account state; when given, margin checks use real free margin instead of equity heuristics */
+  account?: { freeMargin: number; marginUsed: number };
+  remainingDailyRiskUsd?: number; // loss still allowed today (defaults to the full daily limit)
+  fundingRateHourly?: number; // current funding (fraction per hour) for the funding reserve
 }
 
 export interface SizingResult {
@@ -122,15 +126,26 @@ export function sizePosition(i: SizingInput): SizingResult {
     return fail(`Cannot size within risk: the $${HL_MIN_NOTIONAL} minimum order would risk $${neededRisk.toFixed(3)} (${((neededRisk / i.equity) * 100).toFixed(2)}% of equity) vs budget $${budget.toFixed(3)} (${riskPct}%). Stop is ${((dist / i.entry) * 100).toFixed(2)}% away — skipped instead of oversizing.`);
   }
   const cap = Math.min(i.mode === "live" ? c.maxLeverageLive : Math.min(c.simLeverage, c.maxLeverageSim), i.asset.maxLeverage);
-  // lowest leverage whose margin fits in 60% of equity
-  let leverage = Math.max(1, Math.ceil(notional / (i.equity * 0.6)));
+  // margin room: real free margin minus a reserve for fees and funding, and the total-usage cap
+  const feeReserve = notional * (c.takerFeeBps * 2) / 10_000;
+  const fundingReserve = notional * Math.abs(i.fundingRateHourly ?? 0) * (c.fundingReserveHours ?? 24);
+  const marginRoom = i.account
+    ? Math.min(
+        i.account.freeMargin * 0.9 - feeReserve - fundingReserve, // what is really free, minus reserves
+        (i.equity * (c.maxMarginUsagePct ?? 50)) / 100 - i.account.marginUsed, // total usage cap incl. open positions
+        (i.equity * (c.maxMarginUsagePct ?? 50)) / 100 / Math.max(1, c.maxOpenPositions), // fair share per position slot
+      )
+    : i.equity * 0.6;
+  if (!(marginRoom > 0)) return fail(`No free margin: free $${(i.account?.freeMargin ?? 0).toFixed(2)}, in use $${(i.account?.marginUsed ?? 0).toFixed(2)}, reserve for fees/funding $${(feeReserve + fundingReserve).toFixed(2)}.`);
+  // lowest leverage whose margin fits in the available room
+  let leverage = Math.max(1, Math.ceil(notional / marginRoom));
   if (leverage > cap) return fail(`Needs ${leverage}x to fit the margin, above the ${cap}x cap.`);
   if (i.mode === "paper") leverage = Math.max(leverage, Math.min(cap, c.simLeverage)); // simulation uses the chosen leverage
   // walk leverage down until liquidation sits beyond the stop with a 1.5× buffer
   const safe = (L: number) => {
     const lq = liquidationPrice(i.entry, i.side, L, i.asset.maxLeverage);
     const beyond = i.side === "long" ? lq < i.stop : lq > i.stop;
-    return beyond && Math.abs(i.entry - lq) >= dist * 1.5 && notional / L <= i.equity * 0.95;
+    return beyond && Math.abs(i.entry - lq) >= dist * 1.5 && notional / L <= (i.account ? marginRoom : i.equity * 0.95);
   };
   let chosen = 0;
   for (let L = leverage; L >= 1; L--) if (safe(L)) { chosen = L; break; }
@@ -138,7 +153,8 @@ export function sizePosition(i: SizingInput): SizingResult {
   if (chosen < leverage) reasons.push(`Leverage reduced ${leverage}x → ${chosen}x so liquidation stays well beyond the stop.`);
   leverage = chosen;
   const riskUsd = qty * perUnit;
-  if (i.openRiskUsd + riskUsd > (i.equity * c.maxDailyLossPct) / 100) return fail(`Total open risk would exceed the daily loss limit (${c.maxDailyLossPct}%).`);
+  const dailyRoom = i.remainingDailyRiskUsd ?? (i.equity * c.maxDailyLossPct) / 100;
+  if (i.openRiskUsd + riskUsd > dailyRoom) return fail(`Open risk $${i.openRiskUsd.toFixed(2)} + this trade $${riskUsd.toFixed(2)} would exceed the loss still allowed today ($${Math.max(0, dailyRoom).toFixed(2)} of the ${c.maxDailyLossPct}% daily limit).`);
   const finalLiq = liquidationPrice(i.entry, i.side, leverage, i.asset.maxLeverage);
   return {
     ok: true,
@@ -167,4 +183,12 @@ export function mergeSmallTargets(tps: { price: number; pct: number }[], qty: nu
     out.push({ price: t.price, pct: last ? 100 - out.reduce((a, x) => a + x.pct, 0) : pct });
   });
   return out;
+}
+
+/** Risk base and daily room from an account snapshot (pure). */
+export function accountBasis(equity: number, unrealized: number, dayStartEquity: number, maxDailyLossPct: number) {
+  const sizingEquity = Math.max(0, equity - Math.max(0, unrealized)); // never size on unrealized gains
+  const start = dayStartEquity > 0 ? dayStartEquity : equity;
+  const remainingDailyRiskUsd = Math.max(0, (start * maxDailyLossPct) / 100 + Math.min(0, equity - start));
+  return { sizingEquity, remainingDailyRiskUsd };
 }

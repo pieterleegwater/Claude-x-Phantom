@@ -42,6 +42,8 @@ export interface EngineConfig {
   slippageBps: number;
   minOosTrades: number;
   minOosExpectancyR: number;
+  maxMarginUsagePct: number; // total margin of all open positions <= this % of equity
+  fundingReserveHours: number; // free margin kept back for this many hours of funding
 }
 
 export const DEFAULT_ENGINE_CONFIG: EngineConfig = {
@@ -66,6 +68,8 @@ export const DEFAULT_ENGINE_CONFIG: EngineConfig = {
   slippageBps: 3,
   minOosTrades: 30,
   minOosExpectancyR: 0.05,
+  maxMarginUsagePct: 50,
+  fundingReserveHours: 24,
 };
 
 export interface VenueAsset {
@@ -179,6 +183,17 @@ export interface ValidationResult {
   why: string;
 }
 
+export interface AccountSnapshot {
+  at: number;
+  source: "hyperliquid" | "paper";
+  equity: number; // account value incl. unrealized PnL
+  freeMargin: number; // collateral not locked as margin (Hyperliquid "withdrawable")
+  marginUsed: number;
+  unrealized: number;
+  sizingEquity: number; // equity minus unrealized GAINS - risk is never sized on paper profits
+  remainingDailyRiskUsd: number; // loss still allowed today before the daily halt
+}
+
 export interface EngineAlert {
   id: string;
   at: number;
@@ -208,6 +223,8 @@ export interface EngineState {
   lastTick: { at: number; ms: number; ok: boolean; error?: string; notes: string[] } | null;
   lastCandleCheck: Record<string, number>; // coin -> last 1m candle time processed (paper fills)
   /** live: an entry order whose outcome was not confirmed yet (adopted by the next sync if it filled) */
+  /** last account snapshot used for sizing (live: from Hyperliquid clearinghouseState) */
+  account?: AccountSnapshot | null;
   flattenConfirmedAt?: number | null; // STOP ALL: when the venue confirmed 0 positions / 0 orders
   pendingEntry?: { coin: string; side: "long" | "short"; at: number; stop: number; tps: { price: number; pct: number }[]; tf: ExecTf; strategyId: string; exitProfile: string; score: number; thesis: string; leverage: number } | null;
 }

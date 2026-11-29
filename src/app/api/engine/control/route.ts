@@ -26,6 +26,8 @@ const ConfigPatch = z
     liveMinScore: z.number().int().min(80).max(100),
     paperMinScore: z.number().int().min(70).max(100),
     paperStartingEquity: z.number().min(10).max(1_000_000),
+    maxMarginUsagePct: z.number().min(10).max(80),
+    fundingReserveHours: z.number().min(0).max(168),
   })
   .partial()
   .strict();

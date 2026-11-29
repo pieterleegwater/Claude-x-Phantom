@@ -137,6 +137,19 @@ export default function AutopilotPage() {
             <Card><Stat label="Max DD" value={usd(stats.maxDrawdownUsd)} tone={stats.maxDrawdownUsd < 0 ? "bear" : undefined} sub={`loss streak ${s.lossStreak}`} /></Card>
           </div>
 
+          {s.account && (
+            <Card className="mt-4" title="Account basis for position sizing" subtitle={`${s.account.source === "hyperliquid" ? "Read from Hyperliquid (clearinghouseState)" : "Simulated account"} · ${timeAgo(s.account.at)}`}>
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+                <Stat label="Account value" value={usd(s.account.equity)} />
+                <Stat label="Free margin" value={usd(s.account.freeMargin)} />
+                <Stat label="Margin in use" value={usd(s.account.marginUsed)} sub={`cap ${s.config.maxMarginUsagePct}% = ${usd((s.account.equity * s.config.maxMarginUsagePct) / 100)}`} />
+                <Stat label="Unrealised" value={usd(s.account.unrealized)} tone={s.account.unrealized >= 0 ? "bull" : "bear"} />
+                <Stat label="Sizing basis" value={usd(s.account.sizingEquity)} sub={`risk/trade ${usd((s.account.sizingEquity * s.config.riskPerTradePct) / 100)}`} hint="Account value minus unrealised gains" />
+                <Stat label="Loss left today" value={usd(s.account.remainingDailyRiskUsd)} tone={s.account.remainingDailyRiskUsd <= 0 ? "bear" : undefined} />
+              </div>
+            </Card>
+          )}
+
           <div className="mt-4 grid gap-4 xl:grid-cols-3">
             <Card className="xl:col-span-2" title="Equity" subtitle={`${mode} account · snapshot every 15 min`}>
               {eqHist.length > 1 ? <LineChart points={eqHist.map((e) => ({ time: Math.floor(e.t / 1000), value: e.equity }))} height={220} /> : <Empty>The equity curve appears after a few cycles.</Empty>}
@@ -362,7 +375,7 @@ function SettingsPanel({ s, env, canControl, busy, run, onArm, token, setToken }
   const [c, setC] = useState<EngineConfig>(s.config);
   useEffect(() => setC(s.config), [s.config]);
   const set = <K extends keyof EngineConfig>(k: K, v: EngineConfig[K]) => setC((x) => ({ ...x, [k]: v }));
-  const keys: (keyof EngineConfig)[] = ["coins", "timeframes", "riskPerTradePct", "maxDailyLossPct", "maxWeeklyDrawdownPct", "maxOpenPositions", "maxTradesPerDay", "cooldownMinAfterLoss", "maxLeverageLive", "simLeverage", "liveMinScore", "paperMinScore", "paperStartingEquity"];
+  const keys: (keyof EngineConfig)[] = ["coins", "timeframes", "riskPerTradePct", "maxDailyLossPct", "maxWeeklyDrawdownPct", "maxOpenPositions", "maxTradesPerDay", "cooldownMinAfterLoss", "maxLeverageLive", "simLeverage", "liveMinScore", "paperMinScore", "paperStartingEquity", "maxMarginUsagePct", "fundingReserveHours"];
   const patch = Object.fromEntries(keys.filter((k) => JSON.stringify(c[k]) !== JSON.stringify(s.config[k])).map((k) => [k, c[k]]));
   const toggleIn = <T extends string>(arr: T[], v: T) => (arr.includes(v) ? arr.filter((x) => x !== v) : [...arr, v]);
   return (
@@ -409,6 +422,8 @@ function SettingsPanel({ s, env, canControl, busy, run, onArm, token, setToken }
           <Field label="Min score LIVE"><NumInput value={c.liveMinScore} step={1} min={80} max={100} onChange={(v) => set("liveMinScore", v)} /></Field>
           <Field label="Min score PAPER"><NumInput value={c.paperMinScore} step={1} min={70} max={100} onChange={(v) => set("paperMinScore", v)} /></Field>
           <Field label="Paper start equity $"><NumInput value={c.paperStartingEquity} step={10} min={10} onChange={(v) => set("paperStartingEquity", v)} /></Field>
+          <Field label="Max margin in use %" hint="All positions together"><NumInput value={c.maxMarginUsagePct} step={5} min={10} max={80} onChange={(v) => set("maxMarginUsagePct", v)} /></Field>
+          <Field label="Funding reserve (hours)"><NumInput value={c.fundingReserveHours} step={4} min={0} max={168} onChange={(v) => set("fundingReserveHours", v)} /></Field>
         </div>
         <div className="mt-3 flex items-center gap-3">
           <Button variant="primary" size="sm" disabled={!canControl || busy || Object.keys(patch).length === 0} onClick={() => run("cfg", { action: "set_config", patch }, "Settings saved.")}>Save settings</Button>

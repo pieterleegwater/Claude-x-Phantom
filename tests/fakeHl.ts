@@ -64,8 +64,8 @@ export class FakeHl {
     clearinghouseState: async () => {
       this.infoGuard();
       return {
-        assetPositions: Object.entries(this.pos).map(([coin, p]) => ({ position: { coin, szi: String(p.szi), entryPx: String(p.entryPx), liquidationPx: String(p.szi > 0 ? p.entryPx * 0.85 : p.entryPx * 1.15) } })),
-        marginSummary: { accountValue: String(this.accountValue) },
+        assetPositions: Object.entries(this.pos).map(([coin, p]) => ({ position: { coin, szi: String(p.szi), entryPx: String(p.entryPx), liquidationPx: String(p.szi > 0 ? p.entryPx * 0.85 : p.entryPx * 1.15), unrealizedPnl: String(p.szi * (this.mids[coin] - p.entryPx)), marginUsed: String(Math.abs(p.szi) * p.entryPx / (this.leverage[this.coins.indexOf(coin)] ?? 20)) } })),
+        marginSummary: { accountValue: String(this.accountValue), totalMarginUsed: String(Object.entries(this.pos).reduce((t, [coin, p]) => t + Math.abs(p.szi) * p.entryPx / (this.leverage[this.coins.indexOf(coin)] ?? 20), 0)) },
         withdrawable: String(this.withdrawable),
       };
     },
