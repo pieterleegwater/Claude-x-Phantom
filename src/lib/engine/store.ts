@@ -30,13 +30,9 @@ function hydrate(raw: unknown): EngineState {
 export async function loadState(): Promise<Loaded> {
   const b = blobs();
   if (b) {
-    try {
-      const r = await b.getWithMetadata(KEY, { type: "json" });
-      return { state: hydrate(r?.data), etag: r?.etag ?? null };
-    } catch (e) {
-      if (!process.env.NETLIFY) return loadLocal();
-      throw e;
-    }
+    // never fall back to a local file on Netlify: that would split state between dashboard and engine
+    const r = await b.getWithMetadata(KEY, { type: "json" });
+    return { state: hydrate(r?.data), etag: r?.etag ?? null };
   }
   return loadLocal();
 }
@@ -53,7 +49,7 @@ async function loadLocal(): Promise<Loaded> {
 /** Conditional save. Returns false when somebody else wrote in between (caller must merge). */
 export async function saveState(s: EngineState, etag: string | null): Promise<boolean> {
   const b = blobs();
-  if (b && process.env.NETLIFY) {
+  if (b) {
     const r = etag ? await b.setJSON(KEY, s, { onlyIfMatch: etag }) : await b.setJSON(KEY, s, { onlyIfNew: true });
     return r.modified;
   }
@@ -111,7 +107,7 @@ async function releaseFileLock() {
 
 export async function acquireLock(ttlMs = 55_000): Promise<boolean> {
   const b = blobs();
-  if (!(b && process.env.NETLIFY)) return acquireFileLock(ttlMs);
+  if (!b) return acquireFileLock(ttlMs);
   const now = Date.now();
   const created = await b.setJSON(LOCK, { at: now }, { onlyIfNew: true });
   if (created.modified) return true;
@@ -123,6 +119,6 @@ export async function acquireLock(ttlMs = 55_000): Promise<boolean> {
 }
 export async function releaseLock() {
   const b = blobs();
-  if (b && process.env.NETLIFY) await b.delete(LOCK).catch(() => {});
+  if (b) await b.delete(LOCK).catch(() => {});
   else await releaseFileLock();
 }

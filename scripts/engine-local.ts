@@ -12,9 +12,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { createInterface } from "node:readline/promises";
-import { HttpTransport, InfoClient } from "@nktkas/hyperliquid";
-import { privateKeyToAccount } from "viem/accounts";
-import { HyperliquidBroker, type HlExchange } from "../src/lib/engine/hlBroker";
+import { runPreflight } from "../src/lib/engine/preflight";
 import { liveEnv, tick } from "../src/lib/engine/runtime";
 import { loadState, updateState } from "../src/lib/engine/store";
 import { LIVE_CONFIRM_PHRASE, effectiveConfig, type EngineState } from "../src/lib/engine/types";
@@ -27,45 +25,10 @@ const say = (m: string) => console.log(`[${t()}] ${m}`);
 const die = (m: string): never => { console.error(`\n✖ ${m}\n`); process.exit(1); };
 
 async function preflight(): Promise<string[]> {
-  const env = liveEnv();
-  const user = env.user!;
-  const agent = privateKeyToAccount(env.key!).address;
-  const api = env.testnet ? "https://api.hyperliquid-testnet.xyz" : "https://api.hyperliquid.xyz";
-  const info = new InfoClient({ transport: new HttpTransport({ apiUrl: api, timeout: 10_000 }) });
-  const noEx: HlExchange = { order: async () => die("preflight must not trade"), cancel: async () => die("preflight must not trade"), updateLeverage: async () => die("preflight must not trade") };
-  const broker = new HyperliquidBroker(user, null, { clients: { info: info as never, ex: noEx } });
-  const fails: string[] = [];
-  const check = async (label: string, fn: () => Promise<string>) => {
-    try { console.log(`  ✔ ${label}: ${await fn()}`); }
-    catch (e) { const m = e instanceof Error ? e.message : String(e); fails.push(`${label}: ${m}`); console.log(`  ✖ ${label}: ${m}`); }
-  };
-  console.log(`\nPreflight (read-only, ${env.testnet ? "TESTNET" : "MAINNET"} — no orders):`);
-  if (agent.toLowerCase() === user.toLowerCase()) die("HL_AGENT_PRIVATE_KEY is the key of your Phantom account itself. Use a separate Hyperliquid API wallet.");
-  await check("Account (Phantom Ethereum address)", async () => {
-    const r = await info.userRole({ user });
-    if (r.role !== "user") throw new Error(r.role === "missing" ? "no Hyperliquid account for this address" : `role ${r.role}`);
-    return user;
-  });
-  await check("API wallet authorized", async () => {
-    const r = await info.userRole({ user: agent });
-    if (!(r.role === "agent" && r.data.user.toLowerCase() === user.toLowerCase())) throw new Error(`${agent} is not an approved API wallet of this account`);
-    const ex = (await info.extraAgents({ user })).find((a) => a.address.toLowerCase() === agent.toLowerCase());
-    if (ex?.validUntil && ex.validUntil < Date.now()) throw new Error("API wallet expired — authorize a new one");
-    return `${agent}${ex?.validUntil ? ` (valid until ${new Date(ex.validUntil).toLocaleDateString()})` : ""}`;
-  });
-  await check("Balance & account mode", async () => {
-    const a = await broker.account();
-    if (!a.reliable) throw new Error((a.issues ?? []).join(" "));
-    if (a.freeMargin < 10.5) throw new Error(`free margin $${a.freeMargin.toFixed(2)} — Hyperliquid's minimum order is $10 at 1x`);
-    return `account value $${a.equity.toFixed(2)}, free margin $${a.freeMargin.toFixed(2)}, mode ${a.abstraction ?? "default"}`;
-  });
-  await check("Open positions / orders", async () => {
-    const v = await broker.venue();
-    const oo = await info.frontendOpenOrders({ user });
-    if (Object.keys(v.pos).length || oo.length) throw new Error(`${Object.keys(v.pos).join(", ") || "0"} position(s), ${oo.length} order(s) — close them in Phantom first (the engine starts from a flat account)`);
-    return "none";
-  });
-  return fails;
+  const pf = await runPreflight();
+  console.log(`\nPreflight (read-only, ${pf.network.toUpperCase()} — no orders):`);
+  for (const c of pf.checks) console.log(`  ${c.ok ? "✔" : "✖"} ${c.label}: ${c.detail}`);
+  return pf.checks.filter((c) => !c.ok).map((c) => `${c.label}: ${c.detail}`);
 }
 
 async function armLive() {

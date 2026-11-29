@@ -82,12 +82,22 @@ Wat er gebeurt:
 Je Mac moet aan blijven en mag niet slapen terwijl de bot draait. Zet slapen uit, of start met `caffeinate -i npm run live`.
 Alleen paper: `npm run live -- --paper`. Testnet: zet `HL_TESTNET=true` met testnet-sleutels.
 
-## Stap 6 — Netlify (optioneel, voor 24/7 zonder je Mac)
-In Netlify → Site configuration → Environment variables:
-- `ENGINE_ADMIN_TOKEN` = 24+ willekeurige tekens (`openssl rand -hex 24`)
-- `HL_ACCOUNT_ADDRESS` = je Phantom Ethereum-adres
-- `HL_AGENT_PRIVATE_KEY` = API-wallet key (vink **Contains secret values** aan)
-- `LIVE_TRADING_ENABLED` **niet** zetten. Dat gebeurt pas na beide rapporten, als aparte, bewuste stap.
+## Stap 6 — Live via Netlify, bediend vanaf je telefoon (24/7, Mac mag uit)
+1. Netlify → je site → **Site configuration → Environment variables → Add a variable** (scope: alle, of minimaal Functions + Runtime):
+   - `ENGINE_ADMIN_TOKEN` = 24+ willekeurige tekens (bijv. `openssl rand -hex 24` op je Mac). Bewaar hem in je wachtwoordmanager.
+   - `HL_ACCOUNT_ADDRESS` = je Phantom Ethereum-adres
+   - `HL_AGENT_PRIVATE_KEY` = de key van je Hyperliquid API-wallet. Vink **Contains secret values** aan.
+   - `LIVE_TRADING_ENABLED` = `true`
+2. **Deploys → Trigger deploy → Deploy site.** Nieuwe variabelen werken pas na een nieuwe deploy.
+3. Open op je telefoon **https://<jouw-site>.netlify.app/autopilot** → Settings → vul je `ENGINE_ADMIN_TOKEN` in → Save. Tip: zet de pagina op je beginscherm (Safari → Deel → Zet op beginscherm).
+4. Op de kaart **"Go live with your Phantom Perps balance"** → **Run checks**. Alle regels moeten ✅ zijn. De controles lezen alleen en plaatsen geen orders.
+5. Typ `I ACCEPT LIVE TRADING RISK` → **Go live**. Live en automatisch handelen staan aan. De engine draait op Netlify elke minuut, ook als je telefoon en Mac uit staan.
+6. **STOP ALL** staat bovenaan het dashboard. Zie je "NOT yet confirmed", dan staat er wat nog openstaat; de engine probeert het elke minuut opnieuw.
+
+Let op:
+- **Scheduled functions** draaien alleen op de productie-deploy (de standaardbranch van je repo), niet op previews.
+- **Draai niet tegelijk `npm run live` op je Mac en Netlify live.** Dat zijn twee aparte engines met elk hun eigen administratie.
+- Controleer of de functie draait in Netlify → **Logs → Functions → engine-tick**. Daar zie je elke minuut een regel `[engine] ran=true …`.
 
 ## Beveiliging die altijd actief is in live
 - **Validatiemodus:** maximaal 1x hefboom, 1 open positie, 0,5% risico per trade en 1% verlies per dag.

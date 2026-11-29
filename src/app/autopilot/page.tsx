@@ -8,6 +8,7 @@ import { byStrategy, perf, periodPnl, unrealized } from "@/lib/engine/stats";
 import { LineChart } from "@/components/charts";
 import { Badge, Button, Card, Empty, Field, Modal, NumInput, Notice, PageHeader, Segmented, Stat, Toggle, cn, inputCls, pct, price, timeAgo, usd } from "@/components/ui";
 
+interface PreflightResult { ok: boolean; network: string; checks: { label: string; ok: boolean; detail: string }[]; at: number }
 interface EnvInfo { adminConfigured: boolean; liveEnabled: boolean; liveConfigured: boolean; testnet: boolean; account: string | null }
 interface StateResp { ok: boolean; state?: EngineState; env?: EnvInfo; error?: string; needsToken?: boolean; serverTime?: number }
 
@@ -36,7 +37,7 @@ function useEngine() {
     if (j.state) setResp((p) => (p ? { ...p, state: j.state } : p));
     else load();
     if (!j.ok) throw new Error(j.error ?? "Request failed");
-    return j as { ok: true; why?: string; note?: string };
+    return j as { ok: true; why?: string; note?: string; preflight?: PreflightResult };
   }, [load]);
   return { token, setToken, resp, loading, load, control };
 }
@@ -119,6 +120,8 @@ export default function AutopilotPage() {
           )}
           {s.halted && <div className="mb-3"><Notice tone="warn"><b>Automatic shutdown:</b> {s.halted.reason}{s.halted.until ? ` (until ${new Date(s.halted.until).toUTCString()})` : ""} {canControl && <button className="ml-1 underline" onClick={() => run("halt", { action: "clear_halt" }, "Halt cleared.")}>Clear after review</button>}</Notice></div>}
           {msg && <div className="mb-3"><Notice tone={msg.tone}>{msg.text}</Notice></div>}
+
+          {(s.config.mode !== "live" || !s.liveArmed) && !s.killSwitch && <GoLiveCard env={env} canControl={canControl} control={control} onDone={(t) => setMsg({ tone: "info", text: t })} />}
 
           {/* control strip */}
           <Card className="mb-4">
@@ -358,7 +361,7 @@ export default function AutopilotPage() {
           <Button variant="danger" onClick={() => { setConfirmStop(false); run("stop", { action: "stop_all" }, "STOP ALL executed."); }}><OctagonX className="h-4 w-4" />Stop everything</Button>
         </div>
       </Modal>
-      <ArmModal open={armOpen} onClose={() => setArmOpen(false)} onConfirm={(c) => { setArmOpen(false); run("arm", { action: "arm_live", confirm: c }, "Live trading armed."); }} />
+      <ArmModal open={armOpen} onClose={() => setArmOpen(false)} onConfirm={(c) => { setArmOpen(false); run("arm", { action: "go_live", confirm: c }, "Live trading is ON."); }} />
     </div>
   );
 }
@@ -451,5 +454,54 @@ function SettingsPanel({ s, env, canControl, busy, run, onArm, token, setToken }
         </div>
       </Card>
     </div>
+  );
+}
+
+function GoLiveCard({ env, canControl, control, onDone }: { env?: EnvInfo; canControl: boolean; control: (b: Record<string, unknown>) => Promise<{ ok: true; note?: string; preflight?: PreflightResult }>; onDone: (t: string) => void }) {
+  const [pf, setPf] = useState<PreflightResult | null>(null);
+  const [busy, setBusy] = useState<"check" | "go" | null>(null);
+  const [phrase, setPhrase] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const serverReady = !!env?.liveEnabled && !!env?.liveConfigured && !!env?.adminConfigured;
+  const check = async () => {
+    setBusy("check"); setError(null);
+    try { const r = await control({ action: "preflight" }); setPf(r.preflight ?? null); }
+    catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+    finally { setBusy(null); }
+  };
+  const go = async () => {
+    setBusy("go"); setError(null);
+    try { const r = await control({ action: "go_live", confirm: phrase }); setPf(r.preflight ?? null); setPhrase(""); onDone(r.note ?? "Live trading is ON."); }
+    catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+    finally { setBusy(null); }
+  };
+  return (
+    <Card className="mb-4" title="Go live with your Phantom Perps balance" subtitle="Read-only checks against Hyperliquid first. Live starts only when every check passes and you confirm.">
+      <ul className="space-y-1 text-sm">
+        <li>{env?.liveEnabled ? "✅" : "⛔"} LIVE_TRADING_ENABLED=true in Netlify</li>
+        <li>{env?.liveConfigured ? "✅" : "⛔"} HL_ACCOUNT_ADDRESS + HL_AGENT_PRIVATE_KEY in Netlify{env?.account ? <span className="num ml-1 text-xs text-ink-3 [overflow-wrap:anywhere]">({env.account})</span> : null}</li>
+        <li>{env?.adminConfigured ? "✅" : "⛔"} ENGINE_ADMIN_TOKEN in Netlify{canControl ? " (entered on this device)" : ""}</li>
+      </ul>
+      {!serverReady && <p className="mt-2 text-xs text-ink-3">Add the missing variables in Netlify → Site configuration → Environment variables, then redeploy (Deploys → Trigger deploy).</p>}
+      {pf && (
+        <ul className="mt-3 space-y-1.5 rounded-lg border border-line-2 p-3 text-sm">
+          {pf.checks.map((c, k) => (
+            <li key={k} className="[overflow-wrap:anywhere]"><span className="mr-1">{c.ok ? "✅" : "❌"}</span><b className="font-medium">{c.label}</b><span className="block pl-6 text-xs text-ink-3">{c.detail}</span></li>
+          ))}
+          <li className="pt-1 text-xs text-ink-3">{pf.network} · {new Date(pf.at).toLocaleTimeString()} · no orders were placed</li>
+        </ul>
+      )}
+      {error && <div className="mt-3"><Notice tone="bear">{error}</Notice></div>}
+      <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center">
+        <Button size="sm" disabled={!canControl || !!busy} onClick={check}>{busy === "check" ? "Checking…" : "Run checks"}</Button>
+        {pf?.ok && (
+          <>
+            <input className={inputCls} placeholder={LIVE_CONFIRM_PHRASE} value={phrase} onChange={(e) => setPhrase(e.target.value)} autoComplete="off" autoCapitalize="characters" />
+            <Button size="sm" variant="danger" disabled={!!busy || phrase.trim() !== LIVE_CONFIRM_PHRASE} onClick={go}>{busy === "go" ? "Starting…" : "Go live"}</Button>
+          </>
+        )}
+      </div>
+      {pf?.ok && <p className="mt-2 text-xs text-ink-3">Type <b className="num">{LIVE_CONFIRM_PHRASE}</b>. Live runs with 1x leverage, 1 position, 0.5% risk per trade, max 1% loss per day, and a verified stop-loss on every trade. STOP ALL closes everything.</p>}
+    </Card>
   );
 }

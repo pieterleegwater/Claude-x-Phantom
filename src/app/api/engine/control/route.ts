@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { updateState } from "@/lib/engine/store";
 import { closePosition, liveEnv, tick } from "@/lib/engine/runtime";
+import { runPreflight } from "@/lib/engine/preflight";
 import { LIVE_CONFIRM_PHRASE, newEngineState, type EngineConfig } from "@/lib/engine/types";
 import { engineAuth } from "@/lib/server/engineAuth";
 import { limited } from "@/lib/server/respond";
@@ -45,6 +46,8 @@ const Body = z.discriminatedUnion("action", [
   z.object({ action: z.literal("revalidate") }),
   z.object({ action: z.literal("tick") }),
   z.object({ action: z.literal("close_position"), id: z.string().min(1).max(64) }),
+  z.object({ action: z.literal("preflight") }),
+  z.object({ action: z.literal("go_live"), confirm: z.string() }),
 ]);
 
 const err = (error: string, status = 400) => NextResponse.json({ ok: false, error }, { status });
@@ -69,6 +72,27 @@ export async function POST(req: Request) {
         const r = await tick({ budgetMs: 4000 });
         return NextResponse.json({ ok: true, ran: r.ran, why: r.why, state: r.state });
       }
+      case "preflight": {
+        const pf = await runPreflight();
+        return NextResponse.json({ ok: true, preflight: pf });
+      }
+      case "go_live":
+      case "arm_live": {
+        // one step from the phone: read-only checks → typed confirmation → live + armed + auto ON
+        if (body.confirm.trim() !== LIVE_CONFIRM_PHRASE) return err(`Type exactly: ${LIVE_CONFIRM_PHRASE}`);
+        const pf = await runPreflight();
+        if (!pf.ok) return NextResponse.json({ ok: false, error: `Live NOT started — checks failed: ${pf.checks.filter((c) => !c.ok).map((c) => `${c.label}: ${c.detail}`).join(" · ")}`, preflight: pf }, { status: 409 });
+        const state = await updateState((s) => {
+          if (s.killSwitch) throw new Error("STOP ALL is active — clear it first (possible once the exchange confirmed it).");
+          if (s.positions.some((p) => p.mode === "paper")) throw new Error("Open PAPER positions exist — close them or reset the paper account first.");
+          return {
+            ...s, config: { ...s.config, mode: "live", autoTrading: true }, liveArmed: true,
+            day: { key: "", startEquity: 0 }, week: { key: "", startEquity: 0, peak: 0 }, lossStreak: 0, tradesToday: 0, halted: null,
+            alerts: [note(`LIVE trading started from the dashboard after ${pf.checks.length} passed checks (${pf.network}). Automatic trading ON.`, "warn"), ...s.alerts],
+          };
+        });
+        return NextResponse.json({ ok: true, preflight: pf, state, note: "Live trading is ON. The engine trades from the next cycle (within a minute)." });
+      }
       case "close_position": {
         const r = await closePosition(body.id);
         return r.ok ? NextResponse.json({ ok: true, state: r.state, note: r.note }) : err(r.note, 409);
@@ -82,7 +106,7 @@ export async function POST(req: Request) {
         }));
         // 2) run the flatten cycle now (wait up to ~20s if a scheduled cycle holds the lock)
         let r = await tick({ budgetMs: 0 });
-        for (let k = 0; !r.ran && k < 8; k++) { await new Promise((res) => setTimeout(res, 2500)); r = await tick({ budgetMs: 0 }); }
+        for (let k = 0; !r.ran && k < 2; k++) { await new Promise((res) => setTimeout(res, 2000)); r = await tick({ budgetMs: 0 }); }
         const st = r.state ?? marked;
         const sa = st.stopAll;
         const confirmed = !!sa?.confirmedAt && sa.confirmedAt >= now;
@@ -113,10 +137,6 @@ export async function POST(req: Request) {
           // fresh daily/weekly baselines for the new account (re-initialised on the next tick)
           return { ...s, config: { ...s.config, mode: body.mode, autoTrading: false }, liveArmed: body.mode === "live" ? s.liveArmed : false, day: { key: "", startEquity: 0 }, week: { key: "", startEquity: 0, peak: 0 }, lossStreak: 0, tradesToday: 0, halted: null, alerts: [note(`Mode switched to ${body.mode.toUpperCase()} (automatic trading OFF until re-enabled).`, body.mode === "live" ? "warn" : "info"), ...s.alerts] };
         }
-        case "arm_live":
-          if (body.confirm.trim() !== LIVE_CONFIRM_PHRASE) throw new Error(`Type exactly: ${LIVE_CONFIRM_PHRASE}`);
-          if (!liveEnv().enabled || !liveEnv().configured) throw new Error("Live trading is not enabled/configured on the server.");
-          return { ...s, liveArmed: true, alerts: [note("LIVE trading armed by explicit confirmation.", "warn"), ...s.alerts] };
         case "disarm_live":
           if (s.positions.some((p) => p.mode === "live")) throw new Error("Live positions are open — use STOP ALL (closes them) instead of disarming.");
           return { ...s, liveArmed: false, config: { ...s.config, autoTrading: s.config.mode === "live" ? false : s.config.autoTrading }, alerts: [note("Live trading disarmed."), ...s.alerts] };
